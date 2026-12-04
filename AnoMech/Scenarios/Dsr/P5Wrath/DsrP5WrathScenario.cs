@@ -7,6 +7,7 @@ using AnoMech.Core.Game.Ai;
 using AnoMech.Core.Game.Geometry;
 using AnoMech.Core.Game.Party;
 using AnoMech.Core.SimObjects;
+using AnoMech.Multiplayer;
 using static AnoMech.Scenarios.Dsr.DsrConstants;
 using Actions = AnoMech.Scenarios.Dsr.DsrActions;
 
@@ -17,11 +18,12 @@ namespace AnoMech.Scenarios.Dsr.P5Wrath;
 // Ascalon's Mercy Revealed, Altar Flare and Liquid Heaven chasing a player each, Cauterize from
 // both side dragons and Ser Grinnaux's donut. Times count from 22s into P5, after Knights of the
 // Round.
-public sealed class DsrP5WrathScenario : IScenario
+public sealed class DsrP5WrathScenario : IMultiplayerReplayable
 {
     public string Name => "Wrath of the Heavens";
     public IPhase Phase => DsrZone.P5;
     public bool SupportsSolo => true;
+    public bool SupportsMultiplayer => true;
 
     public IReadOnlyList<IScenarioAi> AiStrats => [new DsrP5WrathAi()];
 
@@ -49,6 +51,7 @@ public sealed class DsrP5WrathScenario : IScenario
 
     private SimWorld world = null!;
     private DsrP5WrathState state = null!;
+    public DsrP5WrathState? LastState { get; private set; }
     private SimEnemy? thordan;
     private SimEnemy? vedrfolnir;
     private SimEnemy? darkscale;
@@ -69,6 +72,7 @@ public sealed class DsrP5WrathScenario : IScenario
     {
         world = worldParam;
         state = new DsrP5WrathState(world.Rng, settingsWindow.Overrides, world.Party.PlayerRole);
+        LastState = state;
         thordan = vedrfolnir = darkscale = vidofnir = ignasse = vellguine = paulecrain = grinnaux = charibert = null;
         tethers.Clear();
         twisterSpots.Clear();
@@ -329,4 +333,28 @@ public sealed class DsrP5WrathScenario : IScenario
 
     private static float FlatDistance(Vector3 a, Vector3 b) =>
         Vector2.Distance(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z));
+
+    public MpMessage? BuildReplayStateMessage()
+        => LastState is { } s
+            ? new DsrP5WrathAiReplayStateMessage(s.VedrfolnirQuarter, s.GrinnauxOnVedrfolnirSide,
+                [s.SkywardLeap, s.IgnasseTether, s.VellguineTether, s.Cauterize], s.LiquidHeaven, s.AltarFlare, s.Thunderstruck.ToArray())
+            : null;
+
+    public object? StartReplay(MpMessage message, int aiIndex, PartyRole myRole, SimWorld replayWorld)
+    {
+        if (message is not DsrP5WrathAiReplayStateMessage msg || aiIndex < 0 || aiIndex >= AiStrats.Count) return null;
+        var shadowState = DsrP5WrathState.FromNetworkReplay(msg.VedrfolnirQuarter, msg.GrinnauxOnVedrfolnirSide, msg.Marked,
+            msg.LiquidHeaven, msg.AltarFlare, msg.Thunderstruck);
+        if (shadowState == null) return null;
+        ((IScenarioAi<DsrP5WrathState>)AiStrats[aiIndex]).Run(shadowState, replayWorld);
+        return shadowState;
+    }
+
+    public void RebuildPeerObstacles(ObstacleField obstacles, IReadOnlyDictionary<int, SimEnemy> peerEnemies,
+        IReadOnlyDictionary<int, SimEventObject> peerEventObjects, SimCharacter? localPlayer)
+    {
+        foreach (var eo in peerEventObjects.Values)
+            if (eo.EObjRowId == EObjId.Twister)
+                obstacles.Add(new CircleObstacle(new Vector2(eo.Position.X, eo.Position.Z), TwisterKeepOutRadius));
+    }
 }

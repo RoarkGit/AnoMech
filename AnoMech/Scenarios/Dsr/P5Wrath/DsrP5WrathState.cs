@@ -74,6 +74,31 @@ public sealed class DsrP5WrathState
         AltarFlare = rng.NextObj(SkywardLeap, IgnasseTether, VellguineTether, Cauterize);
     }
 
+    private DsrP5WrathState(int vedrfolnirQuarter, bool grinnauxOnVedrfolnirSide, PartyRole[] marked,
+        PartyRole liquidHeaven, PartyRole altarFlare, PartyRole[] thunderstruck)
+    {
+        VedrfolnirBearing = vedrfolnirQuarter * MathF.PI / 2f;
+        GrinnauxOnVedrfolnirSide = grinnauxOnVedrfolnirSide;
+        (SkywardLeap, IgnasseTether, VellguineTether, Cauterize) = (marked[0], marked[1], marked[2], marked[3]);
+        LiquidHeaven = liquidHeaven;
+        AltarFlare = altarFlare;
+        Thunderstruck = thunderstruck.ToList();
+    }
+
+    public int VedrfolnirQuarter => (int)MathF.Round(VedrfolnirBearing / (MathF.PI / 2f));
+
+    public static DsrP5WrathState? FromNetworkReplay(int vedrfolnirQuarter, bool grinnauxOnVedrfolnirSide, PartyRole[] marked,
+        PartyRole liquidHeaven, PartyRole altarFlare, PartyRole[] thunderstruck)
+    {
+        var roles = Enum.GetValues<PartyRole>();
+        if (vedrfolnirQuarter is < 0 or > 3) return null;
+        if (marked.Length != 4 || marked.Distinct().Count() != 4 || !marked.All(roles.Contains)) return null;
+        if (thunderstruck.Length != 2 || thunderstruck[0] == thunderstruck[1] || !thunderstruck.All(roles.Contains)) return null;
+        if (!roles.Contains(liquidHeaven) || marked.Contains(liquidHeaven) || thunderstruck.Contains(liquidHeaven)) return null;
+        if (!marked.Contains(altarFlare)) return null;
+        return new DsrP5WrathState(vedrfolnirQuarter, grinnauxOnVedrfolnirSide, marked, liquidHeaven, altarFlare, thunderstruck);
+    }
+
     public WrathMarker MarkerOf(PartyRole role) =>
         role == SkywardLeap ? WrathMarker.SkywardLeap
         : role == IgnasseTether ? WrathMarker.IgnasseTether
@@ -91,4 +116,16 @@ public sealed class DsrP5WrathState
 
     // Vedrfolnir's frame, mirrored north-south when needed so Ser Grinnaux is north.
     public Vector3 FromGrinnaux(float x, float z) => FromVedrfolnir(x, GrinnauxOnVedrfolnirSide ? z : -z);
+
+    public Vector2 ToVedrfolnir(Vector3 world)
+    {
+        var (sin, cos) = MathF.SinCos(VedrfolnirBearing);
+        return new Vector2(world.X * cos + world.Z * sin, -world.X * sin + world.Z * cos);
+    }
+
+    public Vector2 ToGrinnaux(Vector3 world)
+    {
+        var local = ToVedrfolnir(world);
+        return GrinnauxOnVedrfolnirSide ? local : local with { Y = -local.Y };
+    }
 }

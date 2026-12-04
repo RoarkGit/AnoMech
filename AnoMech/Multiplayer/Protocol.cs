@@ -6,6 +6,7 @@ using AnoMech.Core.Native.Interfaces;
 using AnoMech.Core.SimObjects;
 using AnoMech.Scenarios.Dsr.P3Nidhogg;
 using AnoMech.Scenarios.Dsr.P4Eyes;
+using AnoMech.Scenarios.Dsr.P5Wrath;
 using AnoMech.Scenarios.Top;
 using AnoMech.Scenarios.Umad.P1TeleTrouncing;
 using AnoMech.Scenarios.Umad.P2Forsaken;
@@ -66,6 +67,7 @@ namespace AnoMech.Multiplayer;
 [JsonDerivedType(typeof(DsrP3NidhoggDiveTowersUpdateMessage), "dsrP3NidhoggDiveTowersUpdate")]
 [JsonDerivedType(typeof(DsrP4EyesAiReplayStateMessage), "dsrP4EyesAiReplayState")]
 [JsonDerivedType(typeof(DsrP4EyesBoundUpdateMessage), "dsrP4EyesBoundUpdate")]
+[JsonDerivedType(typeof(DsrP5WrathAiReplayStateMessage), "dsrP5WrathAiReplayState")]
 [JsonDerivedType(typeof(TopP5OmegaHelloWorld2UpdateMessage), "topP5OmegaHelloWorld2Update")]
 [JsonDerivedType(typeof(PeerAppliedEnemyStatusMessage), "peerAppliedEnemyStatus")]
 [JsonDerivedType(typeof(PeerAppliedRoleStatusMessage), "peerAppliedRoleStatus")]
@@ -374,3 +376,7 @@ public sealed record DsrP4EyesAiReplayStateMessage(
     PartyRole[] ClawboundAtStart, PartyRole[][] DivePriority, PartyRole FriendshipTarget, PartyRole DevotionTarget) : MpMessage, IScenarioReplayStateMessage;
 
 public sealed record DsrP4EyesBoundUpdateMessage(Dictionary<PartyRole, BoundStatus> Bound) : MpMessage, IScenarioMidRunUpdateMessage;
+
+public sealed record DsrP5WrathAiReplayStateMessage(
+    int VedrfolnirQuarter, bool GrinnauxOnVedrfolnirSide, PartyRole[] Marked, PartyRole LiquidHeaven, PartyRole AltarFlare,
+    PartyRole[] Thunderstruck) : MpMessage, IScenarioReplayStateMessage;
