@@ -310,6 +310,19 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     private void OnCommand(string command, string args)
     {
+#if DEBUG
+        if (args.Trim().StartsWith("weather ") && byte.TryParse(args.Trim()[8..], out var weatherId))
+        {
+            if (Game?.World.Map.IsInInstance != true)
+            {
+                ChatGui.Print("[AnoMech] weather: start a run first.");
+                return;
+            }
+            Game.World.Map.SetWeather(weatherId, 0f);
+            ChatGui.Print($"[AnoMech] weather set to {weatherId}.");
+            return;
+        }
+#endif
         switch (args.Trim())
         {
             case "config":

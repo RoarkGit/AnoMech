@@ -51,7 +51,7 @@ internal sealed class PeerNatives
     private (IBattleCharaProxy Chara, uint EntityId)? adoptingCharacter;
     private IEventObjectProxy? adoptingObject;
 
-    private PeerNatives()
+    private PeerNatives(TimeProvider time)
     {
         RealCharas = Natives.BattleCharas;
         RealObjects = Natives.EventObjects;
@@ -60,12 +60,12 @@ internal sealed class PeerNatives
         RealHaters = Natives.HaterList;
         RealZone = Natives.Zone;
         RealConditions = Natives.PlayerConditions;
-        LocalPlayer = new PeerProxy(RealCharas.LocalPlayer, PeerSeat.LocalPlayer);
+        LocalPlayer = new PeerProxy(RealCharas.LocalPlayer, PeerSeat.LocalPlayer, time);
     }
 
-    public static PeerNatives Install()
+    public static PeerNatives Install(TimeProvider? time = null)
     {
-        var natives = new PeerNatives();
+        var natives = new PeerNatives(time ?? TimeProvider.System);
         Natives.BattleCharas = new PeerBattleCharas(natives);
         Natives.EventObjects = new PeerEventObjects(natives);
         Natives.MapEffects = new PeerMapEffects(natives);
@@ -238,7 +238,7 @@ internal sealed class PeerNatives
 
 // An actor's native as this client's own sim reaches it on a peer (see PeerSeat). Reads always go
 // through: the sim reads what its client shows.
-internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat) : IBattleCharaProxy
+internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat, TimeProvider? time = null) : IBattleCharaProxy
 {
     private const int StatusSlots = 60;
     private const uint GainEffectCategory = 0x14;
@@ -329,7 +329,10 @@ internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat) : IBattl
 
     private StatusSlot[] hostStatuses = new StatusSlot[StatusSlots];
     private StatusSlot[] ownStatuses = new StatusSlot[StatusSlots];
+    private long hostStatusesAt;
+    private long ownStatusesAt;
     private byte hostShield;
+    private readonly TimeProvider clock = time ?? TimeProvider.System;
 
     // From our own sim: only what our presses put on us, since every status the run puts on us
     // is on the host's copy of the seat.
@@ -337,6 +340,7 @@ internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat) : IBattl
     {
         if (Seat != PeerSeat.LocalPlayer) return;
         ownStatuses = Fill(statuses);
+        ownStatusesAt = clock.GetTimestamp();
         WriteStatuses(inner.Health, inner.Mana, Math.Max(hostShield, shield));
     }
 
@@ -344,6 +348,7 @@ internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat) : IBattl
     public void ApplyHostStatuses(IReadOnlyList<StatusSlot> statuses, uint health, uint mana, byte shield)
     {
         hostStatuses = Fill(statuses);
+        hostStatusesAt = clock.GetTimestamp();
         hostShield = shield;
         WriteStatuses(health, mana, shield);
     }
@@ -351,19 +356,32 @@ internal sealed class PeerProxy(IBattleCharaProxy inner, PeerSeat seat) : IBattl
     // The host's keep their slots. One of ours fills its own slot, or the next free one, unless
     // the host shows it too; a status our press reports to the host (mitigation, Sprint) is shown
     // from there, as the server's answer to the press, so the host's damage checks and every
-    // client agree on it.
+    // client agree on it. Each list is rewritten whenever the other changes, so its timers are run
+    // down by the time since it arrived, or the client would show them refreshed.
     private void WriteStatuses(uint health, uint mana, byte shield)
     {
-        var combined = hostStatuses.ToArray();
-        for (var i = 0; i < ownStatuses.Length; i++)
+        var combined = RunDown(hostStatuses, hostStatusesAt);
+        var own = RunDown(ownStatuses, ownStatusesAt);
+        for (var i = 0; i < own.Length; i++)
         {
-            var own = ownStatuses[i];
-            if (own.StatusId == 0 || HostReport.IsReported(own.StatusId)) continue;
-            if (Array.Exists(combined, s => s.StatusId == own.StatusId)) continue;
+            if (own[i].StatusId == 0 || HostReport.IsReported(own[i].StatusId)) continue;
+            if (Array.Exists(combined, s => s.StatusId == own[i].StatusId)) continue;
             var slot = combined[i].StatusId == 0 ? i : Array.FindIndex(combined, s => s.StatusId == 0);
-            if (slot >= 0) combined[slot] = own;
+            if (slot >= 0) combined[slot] = own[i];
         }
         inner.ReceiveStatusList(combined, health, mana, shield);
+    }
+
+    // A timer that has run out stays just above zero, since the client reads zero as permanent, until
+    // the list that holds it drops it.
+    private const float RunOutRemaining = 0.01f;
+
+    private StatusSlot[] RunDown(StatusSlot[] slots, long receivedAt)
+    {
+        var age = (float)clock.GetElapsedTime(receivedAt).TotalSeconds;
+        return slots.Select(s => s.StatusId == 0 || s.RemainingTime <= 0f
+            ? s
+            : s with { RemainingTime = MathF.Max(RunOutRemaining, s.RemainingTime - age) }).ToArray();
     }
 
     private static StatusSlot[] Fill(IReadOnlyList<StatusSlot> statuses)

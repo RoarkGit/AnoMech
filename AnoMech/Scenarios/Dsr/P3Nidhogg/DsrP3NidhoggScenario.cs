@@ -283,10 +283,12 @@ public sealed class DsrP3NidhoggScenario : IMultiplayerReplayable
     private const float DrachenlanceCleaveBar = 3.2f;
 
     // The first is aimed at a random player, then Nidhogg turns back to his tank; the second always
-    // points south.
+    // points south. He drops his target for it: UNVERIFIED, the client seems to swing a caster that
+    // still has one round to face it when the release plays.
     private void Drachenlance(bool first)
     {
         if (nidhogg is not { } boss) return;
+        boss.SetTarget(null);
         if (!first) boss.Face(Compass.Point(Compass.S, 1f));
         else if (state.FirstDrachenlanceTargetIn(world.Party, boss.Position) is { } target)
             boss.Face(target);
@@ -295,7 +297,9 @@ public sealed class DsrP3NidhoggScenario : IMultiplayerReplayable
         world.Events.Add(DrachenlanceCleaveBar, () =>
         {
             nidhogg?.CastFromHelper(Actions.DrachenlanceCleave, at: aim);
-            if (first && MainTank is { } tank && tank.IsAlive()) nidhogg?.Face(tank);
+            if (MainTank is not { } tank || !tank.IsAlive()) return;
+            nidhogg?.SetTarget(tank, follow: false);
+            if (first) nidhogg?.Face(tank);
         });
     }
 

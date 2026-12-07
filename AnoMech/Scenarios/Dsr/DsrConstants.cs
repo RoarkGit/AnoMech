@@ -37,6 +37,7 @@ public static class DsrConstants
     {
         public const ushort Freefall = 922;
         public const ushort Contention = 923;
+        public const ushort Heavensward = 925;
     }
 
     public static class BNpcBaseId
