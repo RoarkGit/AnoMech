@@ -36,6 +36,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     private const float ThunderstruckSeconds = 15f;
     // UNVERIFIED: puddle timings and sizes, taken from UCOB's Liquid Hell.
     private const float PuddleRadius = 3.5f;
+    private const float PuddleKeepOutRadius = PuddleRadius + 0.5f;
     private const float PuddleArmDelay = 2f;
     private const float PuddleLifetime = 11.7f;
     private const float BurnsDeathDelay = 3f;
@@ -57,7 +58,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     private readonly List<SimTether> tethers = new();
     private readonly List<Vector3> twisterSpots = new();
     private Twisters twisters = null!;
-    private readonly List<(Vector3 Center, float ArmAt, float ExpireAt)> puddles = new();
+    private readonly List<(Vector3 Center, float ArmAt, float ExpireAt, IObstacle KeepOut)> puddles = new();
     private readonly HashSet<SimCharacter> burning = new();
     private float clock;
 
@@ -249,13 +250,18 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
             TimelineState = EObjActiveState,
             Lifetime = PuddleLifetime,
         });
-        puddles.Add((at, clock + PuddleArmDelay, clock + PuddleLifetime));
+        var keepOut = world.Obstacles.Add(new CircleObstacle(new Vector2(at.X, at.Z), PuddleKeepOutRadius));
+        puddles.Add((at, clock + PuddleArmDelay, clock + PuddleLifetime, keepOut));
     }
 
     private void BurnPuddleStanders()
     {
-        puddles.RemoveAll(p => clock >= p.ExpireAt);
-        foreach (var (center, armAt, _) in puddles)
+        foreach (var expired in puddles.Where(p => clock >= p.ExpireAt).ToList())
+        {
+            world.Obstacles.Remove(expired.KeepOut);
+            puddles.Remove(expired);
+        }
+        foreach (var (center, armAt, _, _) in puddles)
         {
             if (clock < armAt) continue;
             foreach (var member in Alive().Where(m => FlatDistance(m.Position, center) <= PuddleRadius && burning.Add(m)).ToList())
@@ -292,6 +298,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
         foreach (var tether in tethers) tether.Despawn();
         tethers.Clear();
         twisters.Clear();
+        foreach (var puddle in puddles) world.Obstacles.Remove(puddle.KeepOut);
         puddles.Clear();
         foreach (var npc in new[] { thordan, vedrfolnir, darkscale, vidofnir, ignasse, vellguine, paulecrain, grinnaux, charibert })
             npc?.Despawn();
@@ -321,7 +328,11 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
         IReadOnlyDictionary<int, SimEventObject> peerEventObjects, SimCharacter? localPlayer)
     {
         foreach (var eo in peerEventObjects.Values)
+        {
             if (eo.EObjRowId == EObjId.Twister)
                 obstacles.Add(new CircleObstacle(new Vector2(eo.Position.X, eo.Position.Z), TwisterRules.KeepOutRadius));
+            if (eo.EObjRowId == EObjId.LiquidHeavenPuddle)
+                obstacles.Add(new CircleObstacle(new Vector2(eo.Position.X, eo.Position.Z), PuddleKeepOutRadius));
+        }
     }
 }

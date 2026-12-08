@@ -51,14 +51,29 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private const float LiquidHeavenSideX = 5f;
     private const int BeamWidth = 1500;
     private const float MakeRoomEvery = 0.5f;
-    private static readonly (float From, float Until) DiveFanAdjusts = (13.5f, 18.0f);
-    private static readonly (float From, float Until) MercyFanAdjusts = (19.35f, 24.4f);
-    private const float SettledShare = 0.6f;
-    private const float WorthMovingFor = 2f;
-    private const float DiveFanTightest = 10f;
+    private static readonly (float From, float Until) DiveFanAdjusts = (14.0f, 16.5f);
+    private static readonly (float From, float Until) MercyFanAdjusts = (19.85f, 23.5f);
+    private const float SettledShare = 0.8f;
+    private const float StandingStill = 0.5f;
+    private const float RestAfterMoving = 1.0f;
+    private const float FurthestSlide = 30f;
+    private const float DiveFanTightest = 6f;
     private const float DiveFanStretch = 12f;
     private const float MercyFanTightest = 18f;
     private const float MercyFanStretch = 15f;
+    private const float EndgameFrom = 25.05f;
+    private const float EndgameUntil = 34f;
+    private const float EndgameEvery = 0.2f;
+    private const float ChainLightningLands = 32.29f;
+    private const float ChainLightningClear = 6f;
+    private const float InsideSafeCircle = SafeCircle - 0.8f;
+    private const float HazardMargin = 0.8f;
+    private const float PuddleLifetime = 11.7f;
+    private const float GridStep = 0.5f;
+    private const float DodgeReach = 14f;
+    private const int StackCandidates = 40;
+    private const float WorthReplanningFor = 0.4f;
+    private const float HumansSettleBy = 30f;
 
     private DsrP5WrathState state = null!;
     private SimWorld world = null!;
@@ -66,12 +81,21 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private Dictionary<PartyRole, float> fanBearing = new();
     private Vector2[]? liquidHeavenRoute;
     private Vector2[]? altarFlareRoute;
+    private readonly List<Hazard> hazards = new();
+    private Dictionary<PartyRole, Vector2> endgame = new();
+
+    private sealed record Hazard(Vector2 Center, float Radius, float From, float Until, bool Flare);
 
     public void Run(DsrP5WrathState stateParam, SimWorld worldParam)
     {
         state = stateParam;
         world = worldParam;
         heading.Clear();
+        lastSeen.Clear();
+        stillFor.Clear();
+        movedForRoomAt.Clear();
+        hazards.Clear();
+        endgame = new();
         fanBearing = new();
         liquidHeavenRoute = altarFlareRoute = null;
         var ai = new AiManager(world);
@@ -87,6 +111,14 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
             ai.Move(t, () => ByRole(MakeRoomForMercy), jitter: 0f);
         ai.Move(25.00f, () => ByRole(role => IsFreeAfterMercy(role) ? FinalSpot(role) : null));
         ai.Move(CauterizeBaitLeaves, () => ByRole(role => role == state.Cauterize && role != state.AltarFlare ? FinalSpot(role) : null));
+
+        foreach (var drop in AltarFlareDrops) world.Events.Add(drop, () => RememberDrop(state.AltarFlare, drop + AltarFlareResolves, true));
+        foreach (var drop in LiquidHeavenDrops) world.Events.Add(drop, () => RememberDrop(state.LiquidHeaven, drop + PuddleArms, false));
+        for (var t = EndgameFrom; t <= EndgameUntil; t += EndgameEvery)
+        {
+            var at = t;
+            ai.Move(t, () => ByRole(PlanAroundHazards(at)), jitter: 0f);
+        }
 
         for (var drop = 0; drop < AltarFlareDrops.Length; drop++)
         {
@@ -150,23 +182,72 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private bool IsHumanDriven(PartyRole role) =>
         world.Party.Get(role) is { } member && member.IsAlive() && !world.Party.IsBotDriven(member);
 
-    private Dictionary<PartyRole, float>? diveFanAfterRoom;
-    private Dictionary<PartyRole, float>? mercyFanAfterRoom;
+    private readonly Dictionary<PartyRole, Vector3> lastSeen = new();
+    private readonly Dictionary<PartyRole, float> movedForRoomAt = new();
 
     private Vector3? MakeRoomOnTheWall(PartyRole role)
     {
         if (IsPierceOrLeap(role) || !fanBearing.ContainsKey(role)) return null;
-        if (role == FirstInFan()) diveFanAfterRoom = RoomAroundHumans(p => state.ToVedrfolnir(p), WallRadius, DiveFanFirst, DiveFanLast, DiveFanGap, DiveFanTightest, DiveFanStretch, (_, _) => true);
-        return MovedForRoom(role, diveFanAfterRoom, b => { var at = AtBearing(b, WallRadius); return V(at.X, at.Y); });
+        return SlideAwayFromSettledPlayers(role, p => state.ToVedrfolnir(p), WallRadius, DiveFanFirst - DiveFanStretch, DiveFanLast + DiveFanStretch,
+            DiveFanTightest, (_, _) => true, b => { var at = AtBearing(b, WallRadius); return V(at.X, at.Y); });
     }
 
     private Vector3? MakeRoomForMercy(PartyRole role)
     {
         if (!fanBearing.ContainsKey(role) || state.MarkerOf(role) is not (WrathMarker.Unmarked or WrathMarker.LiquidHeaven)) return null;
-        if (role == FirstInFan()) mercyFanAfterRoom = RoomAroundHumans(p => state.ToGrinnaux(p), MercyFanRadius, MercyFanFirst, MercyFanLast, MercyFanGap, MercyFanTightest, MercyFanStretch,
-            (r, bearing) => r != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(bearing, MercyFanRadius)));
-        return MovedForRoom(role, mercyFanAfterRoom, b => GAtBearing(b, MercyFanRadius));
+        return SlideAwayFromSettledPlayers(role, p => state.ToGrinnaux(p), MercyFanRadius, MercyFanFirst - MercyFanStretch, MercyFanLast + MercyFanStretch,
+            MercyFanTightest, (r, bearing) => r != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(bearing, MercyFanRadius)), b => GAtBearing(b, MercyFanRadius));
     }
+
+    private Vector3? SlideAwayFromSettledPlayers(PartyRole role, Func<Vector3, Vector2> toLocal, float radius, float first, float last, float tightest,
+        Func<PartyRole, float, bool> fits, Func<float, Vector3> spotAt)
+    {
+        var now = world.Events.Elapsed;
+        if (role == fanBearing.Keys.Min()) RememberWherePlayersStand();
+        if (IsHumanDriven(role)) return null;
+        if (movedForRoomAt.TryGetValue(role, out var moved) && now - moved < RestAfterMoving) return null;
+        var middle = (first + last) / 2f;
+        var settled = fanBearing.Keys.Where(r => r != role && IsSettledPlayer(r, toLocal, radius))
+            .Select(r => AroundTheFan(BearingOf(toLocal(world.Party.Get(r)!.Position)), first, last)).ToList();
+        var mine = fanBearing[role];
+        var bots = fanBearing.Where(e => e.Key != role && !IsHumanDriven(e.Key)).Select(e => e.Value).ToList();
+        if (settled.All(h => MathF.Abs(h - mine) >= tightest) && bots.All(o => MathF.Abs(o - mine) >= tightest - 0.5f)) return null;
+        bool ClearOfPlayers(float b) => b >= first && b <= last && fits(role, b) && settled.All(h => MathF.Abs(h - b) >= tightest);
+        bool ClearOfBots(float b) => bots.All(o => MathF.Abs(o - b) >= tightest);
+        var crowder = Crowding(mine, settled.Concat(bots), tightest) ?? middle;
+        foreach (var free in new Func<float, bool>[] { b => ClearOfPlayers(b) && ClearOfBots(b), b => ClearOfPlayers(b) && MathF.Abs(b - crowder) >= tightest })
+            for (var slide = 1f; slide <= FurthestSlide; slide += 1f)
+                foreach (var b in AwayFrom(crowder, mine, slide))
+                {
+                    if (!free(b)) continue;
+                    fanBearing[role] = b;
+                    movedForRoomAt[role] = now;
+                    return spotAt(b);
+                }
+        return null;
+    }
+
+    private static float? Crowding(float mine, IEnumerable<float> others, float tightest) =>
+        others.Where(o => MathF.Abs(o - mine) < tightest).Select(o => (float?)o).MinBy(o => MathF.Abs(o!.Value - mine));
+
+    private static float[] AwayFrom(float crowder, float mine, float slide) =>
+        mine >= crowder ? [mine + slide, mine - slide] : [mine - slide, mine + slide];
+
+    private void RememberWherePlayersStand()
+    {
+        foreach (var role in Enum.GetValues<PartyRole>())
+            if (world.Party.Get(role) is { } member)
+            {
+                if (lastSeen.TryGetValue(role, out var before)) stillFor[role] = Vector3.Distance(before, member.Position) <= StandingStill;
+                lastSeen[role] = member.Position;
+            }
+    }
+
+    private readonly Dictionary<PartyRole, bool> stillFor = new();
+
+    private bool IsSettledPlayer(PartyRole role, Func<Vector3, Vector2> toLocal, float radius) =>
+        IsHumanDriven(role) && stillFor.TryGetValue(role, out var still) && still
+        && toLocal(world.Party.Get(role)!.Position).Length() >= radius * SettledShare;
 
     private static float AroundTheFan(float bearing, float first, float last)
     {
@@ -174,86 +255,16 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
         return middle + ((bearing - middle + 540f) % 360f - 180f);
     }
 
-    private PartyRole FirstInFan() => fanBearing.Keys.Min();
-
-    private Vector3? MovedForRoom(PartyRole role, Dictionary<PartyRole, float>? room, Func<float, Vector3> spotAt)
-    {
-        if (IsHumanDriven(role) || room == null || !room.TryGetValue(role, out var bearing)) return null;
-        if (MathF.Abs(bearing - fanBearing[role]) < WorthMovingFor) return null;
-        fanBearing[role] = bearing;
-        return spotAt(bearing);
-    }
-
-    private Dictionary<PartyRole, float> RoomAroundHumans(Func<Vector3, Vector2> toLocal, float radius, float first, float last, float gap,
-        float tightest, float stretch, Func<PartyRole, float, bool> fits)
-    {
-        var settled = new Dictionary<PartyRole, float>();
-        foreach (var role in fanBearing.Keys.Where(IsHumanDriven))
-            if (world.Party.Get(role) is { } human && toLocal(human.Position) is var local && local.Length() >= radius * SettledShare)
-                settled[role] = AroundTheFan(BearingOf(local), first, last);
-        if (settled.Count == 0) return new(fanBearing);
-        var bots = fanBearing.Keys.Where(r => !settled.ContainsKey(r)).OrderBy(r => fanBearing[r]).ThenBy(r => r).ToList();
-        var humans = settled.Values.OrderBy(b => b).ToArray();
-        var room = new Dictionary<PartyRole, float>(settled);
-        foreach (var (span, lo0, hi0) in Spacings(gap, tightest).SelectMany(span => new[] { (span, first, last), (span, first - stretch, last + stretch) }))
-        {
-            Dictionary<PartyRole, float>? best = null;
-            var bestCost = float.MaxValue;
-            foreach (var split in Splits(bots.Count, humans.Length + 1))
-            {
-                var placed = new Dictionary<PartyRole, float>();
-                var cost = 0f;
-                var next = 0;
-                var ok = true;
-                for (var gapIndex = 0; gapIndex <= humans.Length && ok; gapIndex++)
-                {
-                    var group = bots.Skip(next).Take(split[gapIndex]).ToList();
-                    next += group.Count;
-                    if (group.Count == 0) continue;
-                    var lo = MathF.Max(lo0, gapIndex == 0 ? lo0 : humans[gapIndex - 1] + span);
-                    var hi = MathF.Min(hi0, gapIndex == humans.Length ? hi0 : humans[gapIndex] - span);
-                    if (hi < lo || (group.Count - 1) * span > hi - lo + 1e-3f) { ok = false; break; }
-                    foreach (var (role, bearing) in FanOut(group.Select(r => (r, fanBearing[r])), lo, hi, span))
-                    {
-                        if (!fits(role, bearing)) { ok = false; break; }
-                        placed[role] = bearing;
-                        cost += MathF.Abs(bearing - fanBearing[role]);
-                    }
-                }
-                if (!ok || cost >= bestCost) continue;
-                bestCost = cost;
-                best = placed;
-            }
-            if (best == null) continue;
-            foreach (var (role, bearing) in best) room[role] = bearing;
-            return room;
-        }
-        return new(fanBearing);
-    }
-
-    private static IEnumerable<float> Spacings(float gap, float tightest)
-    {
-        for (var span = gap; span > tightest; span -= 1f) yield return span;
-        yield return tightest;
-    }
-
-    private static IEnumerable<int[]> Splits(int total, int parts)
-    {
-        if (parts == 1)
-        {
-            yield return [total];
-            yield break;
-        }
-        for (var first = 0; first <= total; first++)
-            foreach (var rest in Splits(total - first, parts - 1))
-                yield return [first, .. rest];
-    }
-
     private static Dictionary<PartyRole, float> WithoutCrossingPaths(Dictionary<PartyRole, Vector2> from, IEnumerable<float> slots,
         Func<float, Vector2> spotOf, Func<PartyRole, float, bool> fits)
     {
         var roles = from.Keys.OrderBy(r => r).ToArray();
         var bearings = slots.OrderBy(b => b).ToArray();
+        if (bearings.Length == 0) return new();
+        var middle = (bearings[0] + bearings[^1]) / 2f;
+        var clockwise = roles.OrderBy(r => AroundTheFan(BearingOf(from[r]), middle, middle)).ThenBy(r => r).ToArray();
+        if (clockwise.Select((r, i) => fits(r, bearings[i])).All(ok => ok))
+            return clockwise.Select((r, i) => (r, bearings[i])).ToDictionary(e => e.r, e => e.Item2);
         Dictionary<PartyRole, float>? best = null;
         var bestLength = float.MaxValue;
         foreach (var order in Permutations(bearings.Length))
@@ -339,6 +350,9 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private static bool CanDropLiquidHeavenAt(Vector2 p) =>
         Vector2.Distance(p, Grinnaux) >= SafeCircle + PuddleClear && p.Length() <= ArenaReach && p.X >= LiquidHeavenSideX;
 
+    private static bool CanDropLiquidHeavenOnEitherSide(Vector2 p) =>
+        Vector2.Distance(p, Grinnaux) >= SafeCircle + PuddleClear && p.Length() <= ArenaReach;
+
     private static bool CanDropAltarFlareAt(Vector2 p) =>
         Vector2.Distance(p, Grinnaux) >= SafeCircle + AltarFlareRadius + 0.5f && p.Length() <= ArenaReach;
 
@@ -355,7 +369,13 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
         var final = FinalSpotOf(state.LiquidHeaven);
         var leaves = LiquidHeavenDrops.Select(t => t + LeaveAfterDrop).ToArray();
         liquidHeavenRoute = StutterSteps(start, final, LiquidHeavenDrops, leaves, CanDropLiquidHeavenAt, PuddleClear,
-            route => OutOfArmedPuddles(Walk(route, leaves), route) && InSafetyInTime(Walk(route, leaves))) ?? [start, .. LiquidHeavenDrops.Skip(1).Select(_ => start), final];
+                route => OutOfArmedPuddles(Walk(route, leaves), route) && InSafetyInTime(Walk(route, leaves)))
+            ?? StutterSteps(start, final, LiquidHeavenDrops, leaves, CanDropLiquidHeavenOnEitherSide, PuddleClear,
+                route => OutOfArmedPuddles(Walk(route, leaves), route) && InSafetyInTime(Walk(route, leaves)))
+            ?? StutterSteps(start, final, LiquidHeavenDrops, leaves, CanDropLiquidHeavenOnEitherSide, PuddleClear,
+                route => OutOfArmedPuddles(Walk(route, leaves), route))
+            ?? StutterSteps(start, final, LiquidHeavenDrops, leaves, p => p.Length() <= ArenaReach, PuddleClear, _ => true)
+            ?? [start, .. LiquidHeavenDrops.Skip(1).Select(_ => start), final];
         return liquidHeavenRoute;
     }
 
@@ -377,6 +397,9 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
         }
         altarFlareRoute = StutterSteps(start, final, AltarFlareDrops, leaves, CanDropAltarFlareAt, 0f, Safe)
             ?? StutterSteps(start, final, AltarFlareDrops, leaves, CanDropAltarFlareClearOfTheParty, 0f, Safe)
+            ?? StutterSteps(start, final, AltarFlareDrops, leaves, p => p.Length() <= ArenaReach, 0f, Safe)
+            ?? StutterSteps(start, final, AltarFlareDrops, leaves, p => p.Length() <= ArenaReach, 0f,
+                route => ClearOfAltarFlares(route, others.Append(Walk(route, leaves))) && OutOfArmedPuddles(Walk(route, leaves), liquidHeaven))
             ?? [start, .. AltarFlareDrops.Skip(1).Select(_ => start), final];
         return altarFlareRoute;
     }
@@ -457,6 +480,146 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
                 if (all.Any(walk => Vector2.Distance(walk(t), route[drop]) < AltarFlareClear))
                     return false;
         return true;
+    }
+
+    private void RememberDrop(PartyRole dropper, float from, bool flare)
+    {
+        if (world.Party.Get(dropper) is not { } member || !member.IsAlive()) return;
+        var at = state.ToGrinnaux(member.Position);
+        hazards.Add(flare
+            ? new Hazard(at, AltarFlareRadius, from, from, true)
+            : new Hazard(at, PuddleRadius, from, from - PuddleArms + PuddleLifetime, false));
+    }
+
+    private bool IsSettledForEndgame(PartyRole role, float now)
+    {
+        if (world.Party.Get(role) is not { } member || !member.IsAlive() || !world.Party.IsBotDriven(member)) return false;
+        if (role == state.AltarFlare && now < AltarFlareLeaves(AltarFlareDrops.Length - 1)) return false;
+        if (role == state.LiquidHeaven && now < LiquidHeavenDrops[^1] + LeaveAfterDrop) return false;
+        if (role == state.Cauterize && now < CauterizeBaitLeaves) return false;
+        return true;
+    }
+
+    private Vector2 PositionOf(PartyRole role) => state.ToGrinnaux(world.Party.Get(role)!.Position);
+
+    private Func<PartyRole, Vector3?> PlanAroundHazards(float now)
+    {
+        var bots = Enum.GetValues<PartyRole>().Where(r => IsSettledForEndgame(r, now)).ToList();
+        if (bots.Count == 0) return _ => null;
+        var plan = now < ChainLightningLands ? PlanInsideTheSafeCircle(bots, now) : DodgeTheLastFlares(bots, now);
+        return role =>
+        {
+            if (!plan.TryGetValue(role, out var spot)) return null;
+            var current = endgame.TryGetValue(role, out var held) ? held : state.ToGrinnaux(HeadingOf(role));
+            if (Vector2.Distance(current, spot) < WorthReplanningFor) return null;
+            endgame[role] = spot;
+            return G(spot);
+        };
+    }
+
+    private Dictionary<PartyRole, Vector2> PlanInsideTheSafeCircle(List<PartyRole> bots, float now)
+    {
+        var others = Enum.GetValues<PartyRole>()
+            .Where(r => !bots.Contains(r) && world.Party.Get(r) is { } m && m.IsAlive() && (!IsHumanDriven(r) || now >= HumansSettleBy))
+            .ToDictionary(r => r, r => IsHumanDriven(r) ? PositionOf(r) : state.ToGrinnaux(FinalSpot(r)));
+        var thunderBots = bots.Where(state.Thunderstruck.Contains).OrderBy(r => r).ToList();
+        var stackBots = bots.Except(thunderBots).ToList();
+        var thunderOthers = others.Where(e => state.Thunderstruck.Contains(e.Key)).Select(e => e.Value).ToList();
+        var grid = GridAround(Grinnaux, InsideSafeCircle).ToList();
+
+        float Unsafe(PartyRole role, Vector2 spot)
+        {
+            var from = PositionOf(role);
+            var inCircle = Vector2.Distance(WalkedBy(from, spot, now, EmptyDimensionResolves), Grinnaux) <= SafeCircle - 0.3f;
+            return (Danger(from, spot, now, ChainLightningLands) + (inCircle ? 0f : 1f)) * 1000f;
+        }
+        Vector2 AtLightning(PartyRole role, Vector2 spot) => WalkedBy(PositionOf(role), spot, now, ChainLightningLands);
+        float Crowding(Vector2 at, IEnumerable<Vector2> near) => near.Count(q => Vector2.Distance(at, q) < ChainLightningClear) * 500f;
+        float Stay(PartyRole role, Vector2 spot) => Vector2.Distance(spot, endgame.TryGetValue(role, out var held) ? held : state.ToGrinnaux(HeadingOf(role)));
+
+        float StackCost(Vector2 stack) =>
+            stackBots.Sum(r => Unsafe(r, stack) + Crowding(AtLightning(r, stack), thunderOthers) + 0.5f * Stay(r, stack)) + Vector2.Distance(stack, Stack);
+
+        var stackSpots = stackBots.Count == 0 ? new List<Vector2> { Stack } : grid.OrderBy(StackCost).Take(StackCandidates).ToList();
+
+        Dictionary<PartyRole, Vector2>? best = null;
+        var bestCost = float.MaxValue;
+        foreach (var stack in stackSpots)
+        {
+            var plan = stackBots.ToDictionary(r => r, _ => stack);
+            var cost = stackBots.Count == 0 ? 0f : StackCost(stack);
+            var placed = new List<Vector2>(others.Values);
+            placed.AddRange(stackBots.Select(r => AtLightning(r, stack)));
+            foreach (var thunder in thunderBots)
+            {
+                var nominal = state.ToGrinnaux(FinalSpot(thunder));
+                float ThunderCost(Vector2 p) => Unsafe(thunder, p) + Crowding(AtLightning(thunder, p), placed)
+                    + Vector2.Distance(p, nominal) + 0.5f * Stay(thunder, p);
+                var spot = grid.MinBy(ThunderCost);
+                cost += ThunderCost(spot);
+                plan[thunder] = spot;
+                placed.Add(AtLightning(thunder, spot));
+            }
+            if (cost >= bestCost) continue;
+            bestCost = cost;
+            best = plan;
+        }
+        return best ?? new();
+    }
+
+    private static Vector2 WalkedBy(Vector2 from, Vector2 to, float now, float when)
+    {
+        var length = Vector2.Distance(from, to);
+        return length < 1e-3f ? to : from + (to - from) / length * MathF.Min(length, RunSpeed * MathF.Max(0f, when - now));
+    }
+
+    private Dictionary<PartyRole, Vector2> DodgeTheLastFlares(List<PartyRole> bots, float now)
+    {
+        var plan = new Dictionary<PartyRole, Vector2>();
+        var grid = GridAround(Grinnaux, DodgeReach).Where(p => p.Length() <= ArenaReach).ToList();
+        foreach (var role in bots)
+        {
+            var from = PositionOf(role);
+            var held = endgame.TryGetValue(role, out var h) ? h : state.ToGrinnaux(HeadingOf(role));
+            if (Danger(from, held, now, float.MaxValue) == 0f) continue;
+            plan[role] = grid.MinBy(p => Danger(from, p, now, float.MaxValue) * 1000f + Vector2.Distance(p, from));
+        }
+        return plan;
+    }
+
+    private float Danger(Vector2 from, Vector2 to, float now, float horizon)
+    {
+        var length = Vector2.Distance(from, to);
+        Vector2 At(float t) => length < 1e-3f ? to : from + (to - from) / length * MathF.Min(length, RunSpeed * MathF.Max(0f, t - now));
+        var danger = 0f;
+        foreach (var hazard in hazards)
+        {
+            if (hazard.Until < now || hazard.From > horizon) continue;
+            var reach = hazard.Radius + HazardMargin;
+            if (hazard.Flare)
+            {
+                if (Vector2.Distance(At(hazard.From), hazard.Center) < reach) danger += 1f;
+                continue;
+            }
+            if (Vector2.Distance(to, hazard.Center) < reach) danger += 1f;
+            var armed = MathF.Max(hazard.From, now);
+            if (armed < now + length / RunSpeed && DistanceToSegment(hazard.Center, At(armed), to) < hazard.Radius + 0.3f) danger += 1f;
+        }
+        return danger;
+    }
+
+    private static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+    {
+        var ab = b - a;
+        var t = ab.LengthSquared() < 1e-6f ? 0f : Math.Clamp(Vector2.Dot(p - a, ab) / ab.LengthSquared(), 0f, 1f);
+        return Vector2.Distance(p, a + ab * t);
+    }
+
+    private static IEnumerable<Vector2> GridAround(Vector2 center, float radius)
+    {
+        for (var x = -radius; x <= radius; x += GridStep)
+            for (var y = -radius; y <= radius; y += GridStep)
+                if (x * x + y * y <= radius * radius) yield return center + new Vector2(x, y);
     }
 
     private IAiMove ByRole(Func<PartyRole, Vector3?> at) =>

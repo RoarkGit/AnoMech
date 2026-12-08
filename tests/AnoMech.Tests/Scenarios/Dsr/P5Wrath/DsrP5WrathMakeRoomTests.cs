@@ -11,7 +11,7 @@ public class DsrP5WrathMakeRoomTests
     private const float TakeSpotAt = 21f;
     private const float MercyLands = 24.9f;
     private const float MercyConeHalfAngle = 15f;
-    private const float WallMinSpacing = 3.3f;
+    private const float WallMinSpacing = 1.8f;
 
     [Test]
     public void BotsMakeRoomForAPlayerWhoTakesABotsMercySpot([Range(0, 29)] int seed)

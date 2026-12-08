@@ -3,7 +3,7 @@
 
   <PropertyGroup>
     <Authors>Liam Galt</Authors>
-    <Version>0.5.2.2</Version>
+    <Version>0.5.2.3</Version>
     <Description>Simulate ultimate raid mechanics solo client-side</Description>
     <RootNamespace>AnoMech</RootNamespace>
     <PackageProjectUrl>https://github.com/anomek/AnoMech</PackageProjectUrl>
