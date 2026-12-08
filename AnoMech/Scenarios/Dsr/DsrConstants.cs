@@ -170,12 +170,31 @@ public static class DsrConstants
         public const uint Cauterize = 0x14;
     }
 
+    public static class KnockbackId
+    {
+        public const uint TwisterBurst = 0x6F;
+    }
+
     public static class TetherId
     {
         public const ushort SoulTether = 84;
         public const ushort Fangbound = 51;
         public const ushort Clawbound = 52;
         public const ushort SpiralPierce = 5;
+    }
+
+    // Twisting Dive's twisters, in Wrath and in Death of the Heavens alike.
+    // UNVERIFIED: timings and sizes, taken from UCOB's Twister.
+    public static class TwisterRules
+    {
+        public const float SpawnDelay = 0.5f;
+        public const float ArmDelay = 0.5f;
+        public const float Lifetime = 5.7f;
+        public const float TriggerRadius = 1.5f;
+        public const float KeepOutRadius = 2.4f;
+
+        public static Twisters Create(SimWorld world) =>
+            new(world, EObjId.Twister, ArmDelay, Lifetime, TriggerRadius, KeepOutRadius);
     }
 
     public static class EObjId

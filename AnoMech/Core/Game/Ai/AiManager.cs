@@ -77,6 +77,7 @@ public sealed class AiManager
     {
         world.Events.Add(time, () =>
         {
+            if (!Plugin.Config.EnableAutomarker) return;
             world.Party.ClearMarks();
             var marks = mapping();
             AnoMech.Core.DiagnosticLog.Info($"[AiManager] Automarker@{time:F1}: [{string.Join(", ", marks.Select(kv => $"{kv.Key}={kv.Value}"))}].");

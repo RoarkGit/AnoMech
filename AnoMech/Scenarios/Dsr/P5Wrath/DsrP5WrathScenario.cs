@@ -34,20 +34,13 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     private const float AltarFlareInterval = 1.5f;
     private const float LiquidHeavenInterval = 1.16f;
     private const float ThunderstruckSeconds = 15f;
-    // UNVERIFIED: twister and puddle timings and sizes, taken from UCOB's Twister and Liquid Hell.
-    private const float TwisterSpawnDelay = 0.5f;
-    private const float TwisterArmDelay = 0.5f;
-    private const float TwisterLifetime = 5.7f;
-    private const float TwisterTriggerRadius = 1.5f;
-    private const float TwisterKeepOutRadius = 2.4f;
+    // UNVERIFIED: puddle timings and sizes, taken from UCOB's Liquid Hell.
     private const float PuddleRadius = 3.5f;
     private const float PuddleArmDelay = 2f;
     private const float PuddleLifetime = 11.7f;
     private const float BurnsDeathDelay = 3f;
     private const float BurnsSeconds = 15f;
     private const ushort EObjActiveState = 1;
-
-    private sealed record Twister(Vector3 Position, SimEventObject? Visual, CircleObstacle KeepOut, float ArmAt, float ExpireAt);
 
     private SimWorld world = null!;
     private DsrP5WrathState state = null!;
@@ -63,7 +56,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     private SimEnemy? charibert;
     private readonly List<SimTether> tethers = new();
     private readonly List<Vector3> twisterSpots = new();
-    private readonly List<Twister> twisters = new();
+    private Twisters twisters = null!;
     private readonly List<(Vector3 Center, float ArmAt, float ExpireAt)> puddles = new();
     private readonly HashSet<SimCharacter> burning = new();
     private float clock;
@@ -76,7 +69,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
         thordan = vedrfolnir = darkscale = vidofnir = ignasse = vellguine = paulecrain = grinnaux = charibert = null;
         tethers.Clear();
         twisterSpots.Clear();
-        twisters.Clear();
+        twisters = TwisterRules.Create(world);
         puddles.Clear();
         burning.Clear();
         clock = 0f;
@@ -91,12 +84,13 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
         world.Events.Add(12.30f, SpawnVedrfolnirAndTetheringKnights);
         world.Events.Add(12.56f, MarkSkywardLeap);
         world.Events.Add(12.56f, TetherSpiralPierce);
-        world.Events.Add(12.65f, () => vedrfolnir?.Cast(Actions.TwistingDive));
+        world.Events.Add(12.65f, TwistingDive);
         world.Events.Add(16.00f, SpawnSideDragons);
         world.Events.Add(16.25f, () => darkscale?.Cast(ActionId.ChainLightning));
         world.Events.Add(17.23f, Thunderstrike);
+        world.Events.Add(18.62f, () => vedrfolnir?.SetVisibleInEnemyList(false));
         world.Events.Add(18.62f, SnapshotTwisters);
-        world.Events.Add(18.62f + TwisterSpawnDelay, SpawnTwisters);
+        world.Events.Add(18.62f + TwisterRules.SpawnDelay, SpawnTwisters);
         world.Events.Add(18.67f, LeapOntoSkywardTarget);
         world.Events.Add(18.70f, MarkCauterize);
         world.Events.Add(18.71f, SpiralPierce);
@@ -117,7 +111,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     public void Tick(float delta, float elapsed)
     {
         clock = elapsed;
-        UpdateTwisters();
+        twisters.Tick(clock, (victim, at) => vedrfolnir?.CastFromHelper(Actions.TwisterBurst, victim, at: new Placement(at, 0f)));
         BurnPuddleStanders();
     }
 
@@ -160,7 +154,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     // the middle, 30° to either side of Vedrfolnir.
     private void SpawnVedrfolnirAndTetheringKnights()
     {
-        vedrfolnir = Spawn(BNpcBaseId.Vedrfolnir, BNpcNameId.Vedrfolnir, state.FromVedrfolnir(0f, -23f));
+        vedrfolnir = Spawn(BNpcBaseId.Vedrfolnir, BNpcNameId.Vedrfolnir, state.FromVedrfolnir(0f, -23f), enemyList: EnemyListMode.Manual);
         ignasse = Spawn(BNpcBaseId.SerIgnasse, BNpcNameId.SerIgnasse, state.FromVedrfolnir(11.5f, -19.92f), Appearance.SerIgnasse);
         vellguine = Spawn(BNpcBaseId.SerVellguine, BNpcNameId.SerVellguine, state.FromVedrfolnir(-11.5f, -19.92f), Appearance.SerVellguine);
         paulecrain = Spawn(BNpcBaseId.SerPaulecrain, BNpcNameId.SerPaulecrain, state.FromVedrfolnir(0f, -18f), Appearance.SerPaulecrain,
@@ -211,6 +205,13 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     }
 
     // Twisting Dive leaves a twister under everyone, where they stood as it landed.
+    // Vedrfolnir joins the enemy list only for the dive, so its cast bar shows there.
+    private void TwistingDive()
+    {
+        vedrfolnir?.SetVisibleInEnemyList(true);
+        vedrfolnir?.Cast(Actions.TwistingDive);
+    }
+
     private void SnapshotTwisters()
     {
         twisterSpots.Clear();
@@ -219,42 +220,8 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
 
     private void SpawnTwisters()
     {
-        foreach (var at in twisterSpots)
-        {
-            var visual = world.SpawnEventObject(new EventObjectSpawnConfig
-            {
-                EObjId = EObjId.Twister,
-                Placement = new Placement(at, 0f),
-                TimelineState = EObjActiveState,
-            });
-            var keepOut = world.Obstacles.Add(new CircleObstacle(new Vector2(at.X, at.Z), TwisterKeepOutRadius));
-            twisters.Add(new Twister(at, visual, keepOut, clock + TwisterArmDelay, clock + TwisterLifetime));
-        }
+        twisters.Drop(twisterSpots, clock);
         twisterSpots.Clear();
-    }
-
-    private void UpdateTwisters()
-    {
-        foreach (var twister in twisters.ToList())
-        {
-            if (clock >= twister.ExpireAt)
-            {
-                RemoveTwister(twister);
-                continue;
-            }
-            if (clock < twister.ArmAt) continue;
-            var victim = world.Party.Find.Closest(twister.Position);
-            if (victim == null || !victim.IsAlive() || FlatDistance(victim.Position, twister.Position) > TwisterTriggerRadius) continue;
-            RemoveTwister(twister);
-            vedrfolnir?.CastFromHelper(Actions.TwisterBurst, victim, at: new Placement(twister.Position, 0f));
-        }
-    }
-
-    private void RemoveTwister(Twister twister)
-    {
-        twisters.Remove(twister);
-        twister.Visual?.Despawn();
-        world.Obstacles.Remove(twister.KeepOut);
     }
 
     private void AscalonsMercyCones()
@@ -324,7 +291,7 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     {
         foreach (var tether in tethers) tether.Despawn();
         tethers.Clear();
-        foreach (var twister in twisters.ToList()) RemoveTwister(twister);
+        twisters.Clear();
         puddles.Clear();
         foreach (var npc in new[] { thordan, vedrfolnir, darkscale, vidofnir, ignasse, vellguine, paulecrain, grinnaux, charibert })
             npc?.Despawn();
@@ -355,6 +322,6 @@ public sealed class DsrP5WrathScenario : IMultiplayerReplayable
     {
         foreach (var eo in peerEventObjects.Values)
             if (eo.EObjRowId == EObjId.Twister)
-                obstacles.Add(new CircleObstacle(new Vector2(eo.Position.X, eo.Position.Z), TwisterKeepOutRadius));
+                obstacles.Add(new CircleObstacle(new Vector2(eo.Position.X, eo.Position.Z), TwisterRules.KeepOutRadius));
     }
 }

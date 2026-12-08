@@ -188,11 +188,12 @@ public static class DsrActions
         DeathExplanation = "stood in Vedrfolnir's Twisting Dive through the middle",
     };
 
-    // Only one Twister at a time catches a player; it throws them out of the fight.
+    // Kills the player who walked into the twister and throws everyone else within 8y away from it.
+    // UNVERIFIED: that it reuses UCOB's Twister knockback; the action has the same shape and size.
     public static readonly EnemyAction TwisterBurst = new(ActionId.Twister)
     {
-        Area = new() { CastTypeOverride = CastType.SingleTarget },
-        Effects = [Damage(Lethal)],
+        Area = new() { CastTypeOverride = CastType.Circle },
+        Effects = [OnTarget(Damage(Lethal)), OnOthers(Knockback(KnockbackId.TwisterBurst))],
         DeathExplanation = "walked into a Twister; step off your spot as Twisting Dive lands and don't walk back through it",
     };
 

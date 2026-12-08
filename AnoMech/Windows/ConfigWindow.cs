@@ -56,6 +56,13 @@ public class ConfigWindow : Window, IDisposable
             configuration.Save();
         }
 
+        var automarker = configuration.EnableAutomarker;
+        if (ImGui.Checkbox("Automark players for strats that use markers", ref automarker))
+        {
+            configuration.EnableAutomarker = automarker;
+            configuration.Save();
+        }
+
         var userActions = configuration.EnableUserActions;
         if (ImGui.Checkbox("Resolve your own actions", ref userActions))
         {

@@ -16,6 +16,8 @@ public class Configuration : IPluginConfiguration
     public bool EnableEventLogging { get; set; } = false;
     public bool SuppressBgm { get; set; } = true;
     public bool EnableMechanicResultMarks { get; set; } = false;
+    // Bot strats put head markers on players where the strat calls for them; in multiplayer the host's choice holds.
+    public bool EnableAutomarker { get; set; } = true;
     public bool AutoCollapseWhileRunning { get; set; } = false;
     public string LastSelectedScenario { get; set; } = "";
 
