@@ -51,6 +51,43 @@ public class DsrP5WrathMakeRoomTests
     }
 
     [Test]
+    public void BotsMakeRoomForAPlayerWhoStandsAnywhereInTheMercyFan([Range(0, 29)] int seed)
+    {
+        var at = new Dictionary<PartyRole, Vector2>();
+        PartyRole[] fan = [];
+        var options = new ScenarioRunOptions
+        {
+            PlayerRole = PartyRole.PhysRangedDps,
+            Overrides = o => ((DsrP5WrathStateOverrides)o).Marker = WrathMarker.Unmarked,
+            StopAt = 25.6f,
+            Probe = p =>
+            {
+                if (p.Crossed(TakeSpotAt))
+                {
+                    var state = p.Game.Catalog.Scenarios.OfType<DsrP5WrathScenario>().Single().LastState!;
+                    fan = Enum.GetValues<PartyRole>().Where(r => state.MarkerOf(r) is WrathMarker.Unmarked or WrathMarker.LiquidHeaven).ToArray();
+                    var bots = fan.Where(r => r != PartyRole.PhysRangedDps).Select(r => p.Member(r)!.Position).ToList();
+                    var a = bots[seed % bots.Count];
+                    var b = bots[(seed + 1) % bots.Count];
+                    var between = Vector3.Normalize(Vector3.Lerp(a, b, 0.3f + seed % 5 * 0.1f) with { Y = 0f });
+                    var player = p.Member(PartyRole.PhysRangedDps)!;
+                    DebugBotControl.Enabled = false;
+                    player.StopMoving();
+                    player.SetPosition(between * (7f + seed % 4 * 2f) + new Vector3(0f, a.Y, 0f));
+                }
+                if (p.Crossed(MercyLands))
+                    foreach (var role in fan)
+                        at[role] = new Vector2(p.Member(role)!.Position.X, p.Member(role)!.Position.Z);
+            },
+        };
+        var run = ScenarioRun.Execute(typeof(DsrP5WrathScenario), 0, seed, options);
+        foreach (var a in fan)
+            foreach (var b in fan.Where(b => b > a))
+                Assert.That(AngleFromThordan(at[a], at[b]), Is.GreaterThan(MercyConeHalfAngle), $"{a} and {b} at Mercy");
+        Assert.That(run.Passed, Is.True, run.ToString);
+    }
+
+    [Test]
     public void BotsMakeRoomForAPlayerWhoTakesABotsSpotOnTheWall([Range(0, 29)] int seed)
     {
         var at = new Dictionary<PartyRole, Vector2>();

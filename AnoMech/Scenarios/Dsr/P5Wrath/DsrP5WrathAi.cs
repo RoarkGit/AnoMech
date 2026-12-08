@@ -59,7 +59,8 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private const float FurthestSlide = 30f;
     private const float DiveFanTightest = 6f;
     private const float DiveFanStretch = 12f;
-    private const float MercyFanTightest = 18f;
+    private const float MercyConeClear = 19f;
+    private const float CleaveNeedsReach = 4f;
     private const float MercyFanStretch = 15f;
     private const float EndgameFrom = 25.05f;
     private const float EndgameUntil = 34f;
@@ -195,9 +196,45 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private Vector3? MakeRoomForMercy(PartyRole role)
     {
         if (!fanBearing.ContainsKey(role) || state.MarkerOf(role) is not (WrathMarker.Unmarked or WrathMarker.LiquidHeaven)) return null;
-        return SlideAwayFromSettledPlayers(role, p => state.ToGrinnaux(p), MercyFanRadius, MercyFanFirst - MercyFanStretch, MercyFanLast + MercyFanStretch,
-            MercyFanTightest, (r, bearing) => r != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(bearing, MercyFanRadius)), b => GAtBearing(b, MercyFanRadius));
+        var now = world.Events.Elapsed;
+        if (role == fanBearing.Keys.Min()) RememberWherePlayersStand();
+        if (IsHumanDriven(role)) return null;
+        if (movedForRoomAt.TryGetValue(role, out var moved) && now - moved < RestAfterMoving) return null;
+        var players = Enum.GetValues<PartyRole>()
+            .Where(r => r != role && IsHumanDriven(r) && stillFor.TryGetValue(r, out var still) && still)
+            .Select(r => world.Party.Get(r)!.Position)
+            .Where(p => FromThordan(p).Length() >= CleaveNeedsReach)
+            .Select(p => ConeBearing(p)).ToList();
+        var bots = fanBearing.Where(e => e.Key != role && !IsHumanDriven(e.Key)).Select(e => ConeBearing(GAtBearing(e.Value, MercyFanRadius))).ToList();
+        var mine = fanBearing[role];
+        bool ClearOf(IEnumerable<float> others, float b) => others.All(o => ConeGap(o, ConeBearing(GAtBearing(b, MercyFanRadius))) >= MercyConeClear);
+        if (ClearOf(players, mine) && ClearOf(bots, mine)) return null;
+        bool InFan(float b) => b >= MercyFanFirst - MercyFanStretch && b <= MercyFanLast + MercyFanStretch
+            && (role != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(b, MercyFanRadius)));
+        var mineFromThordan = ConeBearing(GAtBearing(mine, MercyFanRadius));
+        var crowder = players.Concat(bots).Where(o => ConeGap(o, mineFromThordan) < MercyConeClear).MinBy(o => ConeGap(o, mineFromThordan));
+        var awayUp = crowder is { } c
+            ? ConeGap(c, ConeBearing(GAtBearing(mine + 1f, MercyFanRadius))) >= ConeGap(c, mineFromThordan)
+            : mine >= (MercyFanFirst + MercyFanLast) / 2f;
+        foreach (var free in new Func<float, bool>[] { b => ClearOf(players, b) && ClearOf(bots, b), b => ClearOf(players, b) && ClearOf(crowder is { } c2 ? [c2] : [], b) })
+            for (var slide = 1f; slide <= FurthestSlide; slide += 1f)
+                foreach (var b in awayUp ? new[] { mine + slide, mine - slide } : new[] { mine - slide, mine + slide })
+                {
+                    if (!InFan(b) || !free(b)) continue;
+                    fanBearing[role] = b;
+                    movedForRoomAt[role] = now;
+                    return GAtBearing(b, MercyFanRadius);
+                }
+        return null;
     }
+
+    private Vector2 FromThordan(Vector3 world) => new(world.X, world.Z);
+
+    private float ConeBearing(Vector3 world) => MathF.Atan2(world.Z, world.X) * 180f / MathF.PI;
+
+    private static float SignedConeGap(float from, float to) => (to - from + 540f) % 360f - 180f;
+
+    private static float ConeGap(float a, float b) => MathF.Abs(SignedConeGap(a, b));
 
     private Vector3? SlideAwayFromSettledPlayers(PartyRole role, Func<Vector3, Vector2> toLocal, float radius, float first, float last, float tightest,
         Func<PartyRole, float, bool> fits, Func<float, Vector3> spotAt)
