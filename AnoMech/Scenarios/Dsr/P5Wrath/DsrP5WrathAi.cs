@@ -50,6 +50,15 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
     private const float PuddleClear = PuddleRadius + 1f;
     private const float LiquidHeavenSideX = 5f;
     private const int BeamWidth = 1500;
+    private const float MakeRoomEvery = 0.5f;
+    private static readonly (float From, float Until) DiveFanAdjusts = (13.5f, 18.0f);
+    private static readonly (float From, float Until) MercyFanAdjusts = (19.35f, 24.4f);
+    private const float SettledShare = 0.6f;
+    private const float WorthMovingFor = 2f;
+    private const float DiveFanTightest = 10f;
+    private const float DiveFanStretch = 12f;
+    private const float MercyFanTightest = 18f;
+    private const float MercyFanStretch = 15f;
 
     private DsrP5WrathState state = null!;
     private SimWorld world = null!;
@@ -71,7 +80,11 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
         ai.Automarker(32.29f, () => new());
 
         ai.Move(13.0f, () => { FanOutEastOfVedrfolnir(); return ByRole(SpreadBeforeTheDive); }, jitter: 0.5f);
+        for (var t = DiveFanAdjusts.From; t <= DiveFanAdjusts.Until; t += MakeRoomEvery)
+            ai.Move(t, () => ByRole(MakeRoomOnTheWall), jitter: 0f);
         ai.Move(18.85f, () => { FanOutUnmarkedForMercy(); return ByRole(SpreadForMercy); }, jitter: 0.4f);
+        for (var t = MercyFanAdjusts.From; t <= MercyFanAdjusts.Until; t += MakeRoomEvery)
+            ai.Move(t, () => ByRole(MakeRoomForMercy), jitter: 0f);
         ai.Move(25.00f, () => ByRole(role => IsFreeAfterMercy(role) ? FinalSpot(role) : null));
         ai.Move(CauterizeBaitLeaves, () => ByRole(role => role == state.Cauterize && role != state.AltarFlare ? FinalSpot(role) : null));
 
@@ -132,6 +145,108 @@ public sealed class DsrP5WrathAi : IScenarioAi<DsrP5WrathState>
         var slots = FanOut(roles.Select(r => (r, BearingOf(from[r]))), MercyFanFirst, MercyFanLast, MercyFanGap).Values;
         fanBearing = WithoutCrossingPaths(from, slots, b => AtBearing(b, MercyFanRadius),
             (role, bearing) => role != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(bearing, MercyFanRadius)));
+    }
+
+    private bool IsHumanDriven(PartyRole role) =>
+        world.Party.Get(role) is { } member && member.IsAlive() && !world.Party.IsBotDriven(member);
+
+    private Dictionary<PartyRole, float>? diveFanAfterRoom;
+    private Dictionary<PartyRole, float>? mercyFanAfterRoom;
+
+    private Vector3? MakeRoomOnTheWall(PartyRole role)
+    {
+        if (IsPierceOrLeap(role) || !fanBearing.ContainsKey(role)) return null;
+        if (role == FirstInFan()) diveFanAfterRoom = RoomAroundHumans(p => state.ToVedrfolnir(p), WallRadius, DiveFanFirst, DiveFanLast, DiveFanGap, DiveFanTightest, DiveFanStretch, (_, _) => true);
+        return MovedForRoom(role, diveFanAfterRoom, b => { var at = AtBearing(b, WallRadius); return V(at.X, at.Y); });
+    }
+
+    private Vector3? MakeRoomForMercy(PartyRole role)
+    {
+        if (!fanBearing.ContainsKey(role) || state.MarkerOf(role) is not (WrathMarker.Unmarked or WrathMarker.LiquidHeaven)) return null;
+        if (role == FirstInFan()) mercyFanAfterRoom = RoomAroundHumans(p => state.ToGrinnaux(p), MercyFanRadius, MercyFanFirst, MercyFanLast, MercyFanGap, MercyFanTightest, MercyFanStretch,
+            (r, bearing) => r != state.LiquidHeaven || CanDropLiquidHeavenAt(AtBearing(bearing, MercyFanRadius)));
+        return MovedForRoom(role, mercyFanAfterRoom, b => GAtBearing(b, MercyFanRadius));
+    }
+
+    private static float AroundTheFan(float bearing, float first, float last)
+    {
+        var middle = (first + last) / 2f;
+        return middle + ((bearing - middle + 540f) % 360f - 180f);
+    }
+
+    private PartyRole FirstInFan() => fanBearing.Keys.Min();
+
+    private Vector3? MovedForRoom(PartyRole role, Dictionary<PartyRole, float>? room, Func<float, Vector3> spotAt)
+    {
+        if (IsHumanDriven(role) || room == null || !room.TryGetValue(role, out var bearing)) return null;
+        if (MathF.Abs(bearing - fanBearing[role]) < WorthMovingFor) return null;
+        fanBearing[role] = bearing;
+        return spotAt(bearing);
+    }
+
+    private Dictionary<PartyRole, float> RoomAroundHumans(Func<Vector3, Vector2> toLocal, float radius, float first, float last, float gap,
+        float tightest, float stretch, Func<PartyRole, float, bool> fits)
+    {
+        var settled = new Dictionary<PartyRole, float>();
+        foreach (var role in fanBearing.Keys.Where(IsHumanDriven))
+            if (world.Party.Get(role) is { } human && toLocal(human.Position) is var local && local.Length() >= radius * SettledShare)
+                settled[role] = AroundTheFan(BearingOf(local), first, last);
+        if (settled.Count == 0) return new(fanBearing);
+        var bots = fanBearing.Keys.Where(r => !settled.ContainsKey(r)).OrderBy(r => fanBearing[r]).ThenBy(r => r).ToList();
+        var humans = settled.Values.OrderBy(b => b).ToArray();
+        var room = new Dictionary<PartyRole, float>(settled);
+        foreach (var (span, lo0, hi0) in Spacings(gap, tightest).SelectMany(span => new[] { (span, first, last), (span, first - stretch, last + stretch) }))
+        {
+            Dictionary<PartyRole, float>? best = null;
+            var bestCost = float.MaxValue;
+            foreach (var split in Splits(bots.Count, humans.Length + 1))
+            {
+                var placed = new Dictionary<PartyRole, float>();
+                var cost = 0f;
+                var next = 0;
+                var ok = true;
+                for (var gapIndex = 0; gapIndex <= humans.Length && ok; gapIndex++)
+                {
+                    var group = bots.Skip(next).Take(split[gapIndex]).ToList();
+                    next += group.Count;
+                    if (group.Count == 0) continue;
+                    var lo = MathF.Max(lo0, gapIndex == 0 ? lo0 : humans[gapIndex - 1] + span);
+                    var hi = MathF.Min(hi0, gapIndex == humans.Length ? hi0 : humans[gapIndex] - span);
+                    if (hi < lo || (group.Count - 1) * span > hi - lo + 1e-3f) { ok = false; break; }
+                    foreach (var (role, bearing) in FanOut(group.Select(r => (r, fanBearing[r])), lo, hi, span))
+                    {
+                        if (!fits(role, bearing)) { ok = false; break; }
+                        placed[role] = bearing;
+                        cost += MathF.Abs(bearing - fanBearing[role]);
+                    }
+                }
+                if (!ok || cost >= bestCost) continue;
+                bestCost = cost;
+                best = placed;
+            }
+            if (best == null) continue;
+            foreach (var (role, bearing) in best) room[role] = bearing;
+            return room;
+        }
+        return new(fanBearing);
+    }
+
+    private static IEnumerable<float> Spacings(float gap, float tightest)
+    {
+        for (var span = gap; span > tightest; span -= 1f) yield return span;
+        yield return tightest;
+    }
+
+    private static IEnumerable<int[]> Splits(int total, int parts)
+    {
+        if (parts == 1)
+        {
+            yield return [total];
+            yield break;
+        }
+        for (var first = 0; first <= total; first++)
+            foreach (var rest in Splits(total - first, parts - 1))
+                yield return [first, .. rest];
     }
 
     private static Dictionary<PartyRole, float> WithoutCrossingPaths(Dictionary<PartyRole, Vector2> from, IEnumerable<float> slots,
